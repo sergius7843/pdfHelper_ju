@@ -5,3 +5,7 @@ numpy>=1.19.0
 # Para desarrollo y testing (opcional)
 pytest>=6.0.0
 pytest-qt>=4.0.0
+
+reportlab>=3.6.0
+opencv-python-headless>=4.5.0
+scikit-image>=0.18.0

@@ -1,15 +1,154 @@
 """
-Widget para visualizar imágenes con zoom y scroll
+Widget para visualizar imágenes con zoom, scroll y funcionalidad de recorte
 """
 
+import numpy as np
 from PyQt5.QtWidgets import (QWidget, QScrollArea, QLabel, QVBoxLayout, 
                              QHBoxLayout, QPushButton, QSlider, QSizePolicy)
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QPixmap, QPainter, QFont
+from PyQt5.QtCore import Qt, pyqtSignal, QPoint
+from PyQt5.QtGui import QPixmap, QPainter, QFont, QPen, QBrush, QColor
+
+class CroppableLabel(QLabel):
+    """
+    Un QLabel que permite dibujar y arrastrar puntos de recorte.
+    """
+    corners_changed = pyqtSignal(list)
+
+    def __init__(self, parent_viewer=None):
+        super().__init__(parent_viewer)
+        self.parent_viewer = parent_viewer
+        self.setMouseTracking(True)
+        self.cropping_mode = False
+        self.crop_corners = []  # Esquinas en coordenadas de la imagen original
+        self.dragging_corner_index = -1
+        self.handle_size = 10
+
+    def enter_cropping_mode(self, corners=None):
+        """Entrar en modo de recorte"""
+        self.cropping_mode = True
+        pixmap = self.parent_viewer.current_pixmap
+        if corners is not None:
+            self.crop_corners = [QPoint(p[0], p[1]) for p in corners]
+        elif pixmap:
+            w, h = pixmap.width(), pixmap.height()
+            # Definir un rectángulo de recorte inicial (10% de margen)
+            margin_x = int(w * 0.1)
+            margin_y = int(h * 0.1)
+            self.crop_corners = [
+                QPoint(margin_x, margin_y), 
+                QPoint(w - margin_x, margin_y), 
+                QPoint(w - margin_x, h - margin_y), 
+                QPoint(margin_x, h - margin_y)
+            ]
+        self.update()
+
+    def exit_cropping_mode(self):
+        """Salir del modo de recorte"""
+        self.cropping_mode = False
+        self.crop_corners = []
+        self.update()
+
+    def get_display_offset_and_scale(self):
+        """Obtener el offset y escala para convertir entre coordenadas de imagen y widget"""
+        if not self.parent_viewer.current_pixmap:
+            return QPoint(0, 0), 1.0
+        
+        scale = self.parent_viewer.scale_factor
+        
+        pixmap_size = self.parent_viewer.current_pixmap.size()
+        label_size = self.size()
+        
+        scaled_width = pixmap_size.width() * scale
+        scaled_height = pixmap_size.height() * scale
+        
+        offset_x = (label_size.width() - scaled_width) / 2
+        offset_y = (label_size.height() - scaled_height) / 2
+        
+        return QPoint(int(offset_x), int(offset_y)), scale
+
+    def image_to_widget(self, point):
+        """Convertir coordenadas de imagen a coordenadas del widget"""
+        offset, scale = self.get_display_offset_and_scale()
+        return QPoint(int(point.x() * scale + offset.x()), int(point.y() * scale + offset.y()))
+
+    def widget_to_image(self, point):
+        """Convertir coordenadas del widget a coordenadas de imagen"""
+        offset, scale = self.get_display_offset_and_scale()
+        if scale == 0: 
+            return QPoint(0, 0)
+        return QPoint(int((point.x() - offset.x()) / scale), int((point.y() - offset.y()) / scale))
+
+    def paintEvent(self, event):
+        """Dibujar la imagen y los controles de recorte si están activos"""
+        super().paintEvent(event)
+        if self.cropping_mode and self.crop_corners and len(self.crop_corners) == 4:
+            painter = QPainter(self)
+            
+            # Configurar el pincel para las líneas del rectángulo
+            pen = QPen(QColor(255, 0, 0, 200), 2, Qt.SolidLine)
+            painter.setPen(pen)
+
+            # Convertir puntos de imagen a coordenadas del widget
+            widget_corners = [self.image_to_widget(p) for p in self.crop_corners]
+
+            # Dibujar las líneas del rectángulo de recorte
+            for i in range(4):
+                painter.drawLine(widget_corners[i], widget_corners[(i + 1) % 4])
+
+            # Dibujar los handles para arrastrar
+            painter.setBrush(QBrush(QColor(255, 0, 0, 150)))
+            for p in widget_corners:
+                painter.drawEllipse(p, self.handle_size // 2, self.handle_size // 2)
+
+    def mousePressEvent(self, event):
+        """Manejar clic del mouse para iniciar arrastre de esquinas"""
+        if self.cropping_mode and self.crop_corners:
+            for i, p in enumerate(self.crop_corners):
+                widget_p = self.image_to_widget(p)
+                if (event.pos() - widget_p).manhattanLength() < self.handle_size:
+                    self.dragging_corner_index = i
+                    return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        """Manejar movimiento del mouse para arrastrar esquinas"""
+        if self.dragging_corner_index != -1:
+            # Actualizar la posición de la esquina que se está arrastrando
+            new_pos = self.widget_to_image(event.pos())
+            
+            # Limitar a los bounds de la imagen
+            if self.parent_viewer.current_pixmap:
+                img_size = self.parent_viewer.current_pixmap.size()
+                new_pos.setX(max(0, min(img_size.width(), new_pos.x())))
+                new_pos.setY(max(0, min(img_size.height(), new_pos.y())))
+            
+            self.crop_corners[self.dragging_corner_index] = new_pos
+            self.update()
+        else:
+            # Cambiar cursor cuando esté sobre un handle
+            on_handle = False
+            if self.cropping_mode and self.crop_corners:
+                for p in self.crop_corners:
+                    widget_p = self.image_to_widget(p)
+                    if (event.pos() - widget_p).manhattanLength() < self.handle_size:
+                        on_handle = True
+                        break
+            self.setCursor(Qt.PointingHandCursor if on_handle else Qt.ArrowCursor)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        """Manejar liberación del mouse al terminar arrastre"""
+        if self.dragging_corner_index != -1:
+            self.dragging_corner_index = -1
+            # Emitir señal con las nuevas coordenadas
+            self.corners_changed.emit([[p.x(), p.y()] for p in self.crop_corners])
+        super().mouseReleaseEvent(event)
+
 
 class ImageViewer(QWidget):
-    """Widget para mostrar imágenes con capacidad de zoom y scroll"""
-    
+    """Widget para mostrar imágenes con capacidad de zoom, scroll y recorte"""
+    corners_changed = pyqtSignal(list)
+
     def __init__(self):
         super().__init__()
         self.current_pixmap = None
@@ -39,8 +178,8 @@ class ImageViewer(QWidget):
             }
         """)
         
-        # Label para mostrar la imagen
-        self.image_label = QLabel()
+        # Label especial que permite recorte
+        self.image_label = CroppableLabel(self)
         self.image_label.setAlignment(Qt.AlignCenter)
         self.image_label.setStyleSheet("""
             QLabel {
@@ -49,6 +188,9 @@ class ImageViewer(QWidget):
             }
         """)
         self.image_label.setMinimumSize(100, 100)
+        
+        # Conectar señal de cambio de esquinas
+        self.image_label.corners_changed.connect(self.corners_changed)
         
         self.scroll_area.setWidget(self.image_label)
         self.scroll_area.setWidgetResizable(True)
@@ -107,6 +249,8 @@ class ImageViewer(QWidget):
     def set_image(self, pixmap):
         """Establecer la imagen a mostrar"""
         if pixmap and not pixmap.isNull():
+            # Salir del modo recorte al cargar nueva imagen
+            self.image_label.exit_cropping_mode()
             self.current_pixmap = pixmap
             self.fit_to_window()  # Ajustar automáticamente al cargar
             self.enable_controls(True)
@@ -116,6 +260,8 @@ class ImageViewer(QWidget):
     def clear(self):
         """Limpiar el visor"""
         self.current_pixmap = None
+        self.image_label.clear()
+        self.image_label.exit_cropping_mode()
         self.scale_factor = 1.0
         self.show_empty_message()
         self.enable_controls(False)
@@ -168,7 +314,7 @@ class ImageViewer(QWidget):
         self.zoom_slider.setValue(zoom_percent)
         self.zoom_slider.blockSignals(False)
         
-        # Restaurar fondo normal
+        # Restaurar fondo normal cuando hay imagen
         self.image_label.setStyleSheet("""
             QLabel {
                 background-color: white;
@@ -265,3 +411,24 @@ class ImageViewer(QWidget):
     def set_auto_fit_mode(self, enabled):
         """Establecer si el modo auto-ajuste está activo"""
         self._auto_fit_mode = enabled
+        
+    # === MÉTODOS DE FUNCIONALIDAD DE RECORTE ===
+    
+    def enter_cropping_mode(self, corners=None):
+        """Entrar en modo de recorte"""
+        if self.current_pixmap:
+            self.image_label.enter_cropping_mode(corners)
+
+    def exit_cropping_mode(self):
+        """Salir del modo de recorte"""
+        self.image_label.exit_cropping_mode()
+
+    def get_crop_corners(self):
+        """Obtener las coordenadas de las esquinas de recorte"""
+        if self.image_label.crop_corners:
+            return [[p.x(), p.y()] for p in self.image_label.crop_corners]
+        return []
+        
+    def is_cropping_mode_active(self):
+        """Verificar si el modo de recorte está activo"""
+        return self.image_label.cropping_mode

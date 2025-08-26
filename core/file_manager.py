@@ -3,6 +3,7 @@ Gestor de archivos e imágenes
 """
 
 import os
+import tempfile
 from PyQt5.QtGui import QPixmap, QTransform
 from PyQt5.QtCore import Qt
 
@@ -240,3 +241,29 @@ class FileManager:
             'total_valid': len(valid_images),
             'total_invalid': len(invalid_files)
         }
+
+    def save_temp_image(self, pixmap):
+        """Guarda un QPixmap en un archivo temporal y devuelve la ruta."""
+        try:
+            # Crear un archivo temporal con extensión .png
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as temp_file:
+                temp_path = temp_file.name
+            
+            # Guardar el pixmap en la ruta temporal
+            if self.save_image(pixmap, temp_path):
+                return temp_path
+            else:
+                # Si falla el guardado, intentar limpiar
+                os.remove(temp_path)
+                return None
+        except Exception as e:
+            print(f"Error al crear archivo temporal: {e}")
+            return None
+
+    def delete_temp_image(self, file_path):
+        """Elimina un archivo temporal."""
+        try:
+            if file_path and os.path.exists(file_path):
+                os.remove(file_path)
+        except Exception as e:
+            print(f"Error al eliminar archivo temporal {file_path}: {e}")
